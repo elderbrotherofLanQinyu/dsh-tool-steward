@@ -115,6 +115,7 @@ DSH 留给外面的开关只有一层：**工具**（tool）能不能被某个�
    - 旧版（≤0.2.x）：`agent.ctx.tools.view(agent.ctx).restrictableNames`（一个 Set）；
    - 新版（0.3.0 起）：没有 `view` 了，改用 `agent.ctx.tools.getAll(agent)`，返回 `ToolDefinition[]`，取 `.name`。
      它只列**当前可见**的工具，所以插件另记一份建会话时的全集，供二级 `show` 和分组范围使用。
+   设置页与保存校验用的是**目录**而不是某个会话的可见表：全局层 ∪ 所有活动会话自己的层 ∪ 已安装插件的休眠声明（下一节）。`.
 4. 调 `agent.ctx.tools.restrict({ deny })`——作用在这个 agent 自己的上下文上，会话被回收时自动失效。
    新版 deny 允许点名还没出现的工具，但不许写保留入口 `run_code`；管家会在传入前滤掉它。
    返回的 disposer 也被这个插件自己留了一份，插件卸载时同样能撤干净。
@@ -138,6 +139,54 @@ DSH 留给外面的开关只有一层：**工具**（tool）能不能被某个�
 一次要藏的比例超过 `maxHideRatio`（默认 0.6），就拒绝执行并记一行日志——宁可这次不动，
 也不把一个会话清空。这条是给「规则写错了」兜底的：规则表里一个 `*` 打错，不至于把会话废掉。
 
+### 六、工具晚来、只在某个会话里出现，怎么办
+
+不是每个插件都在启动时把工具塞进同一个全局表。DSH 0.3.x 上至少有三类，管家分开处理：
+
+| 插件注册方式 | 例子 | 管家怎么发现 / 怎么拦 |
+|---|---|---|
+| 启动即注册进全局层 | 大多数常驻工具 | 启动时 `getAll()` 直接可见；`restrict({deny})` 从工具表移除 |
+| 会话建立后动态注册进某个会话自己的层 | 任意只对已激活会话开放的工具，**不限于某个前缀** | 枚举所有活动 `agents.list()` 的会话作用域；监听宿主 `tools/change`，晚到的重新 `lateFix`。`restrict` 管不到会话自有层，所以收起的名字再加一道 `tools.guard()` 执行闸 |
+| 技能/动作激活之前连注册都没有（休眠） | `dsh-ppt`：加载技能后才挂出 `ppt_*` | 运行后首次出现，自动走上一行的通用路径；想在**从未激活过**时也让设置页认出来，插件可按下面公开协议声明只读目录 |
+
+前两类完全不需要插件知道管家的存在：会话级动态发现按活动作用域枚举，不按包名或前缀写死。
+第三类在「一次都没加载技能」时，任何 DSH 工具注册表都问不到，必须由插件作者声明目录或由管家做过渡适配。
+
+#### 给插件作者：`dsh.toolSteward` 休眠目录协议 v1
+
+在插件自己的 `package.json` 的 `dsh` 对象里加一个 `toolSteward` 字段（不要把原有字段删掉）：
+
+```json
+{
+  "name": "my-tool-plugin",
+  "type": "module",
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "toolSteward": {
+      "tools": ["my_tool_search", "my_tool_open"],
+      "catalog": "./lib/steward-catalog.js"
+    }
+  }
+}
+```
+
+- `tools`（可选）：永远存在的静态名字数组；每项是字符串，或带 `name` 的对象。
+- `catalog`（可选）：相对包根的 ESM 或 CJS 模块，必须在包目录里面，不能是绝对路径、URL 或 `..` 逃逸。
+- 两个同时写就取并集，名字去首尾空白、排序去重。没有这两个字段的普通插件不会被扫描，也不要求改任何东西。
+
+目录模块具名导出 `listTools`，可以同步或异步，返回名字字符串或工具定义对象数组。动态生成定义的插件推荐这样写：
+
+```js
+// lib/steward-catalog.js
+export async function listTools() {
+  return buildMyTools().map((definition) => definition.name)
+}
+```
+
+管家只读取名字：扫描当前 `DSH_HOME/profiles/*/package.json` 里 `dsh.profile.bundles` 和 `dependencies` 声明的包，读它们的声明，调用 `listTools()`；**不调用任何工具的 `execute`，不注册工具，不加载技能，不改变任何会话的可见性。** 单个目录模块抛错、格式不对、包损坏、超过 2 秒不返回都只忽略那一项，不影响其它插件和真实工具枚举。休眠名字只用于设置页识别、分组和保存校验；`/state` 里单独放在 `dormantTools`，实际可见仍以会话的 `getAll` 为准。
+
+> **关于 dsh-ppt：** 目前安装的 dsh-ppt 1.3.2 还没带 `dsh.toolSteward` 字段。为了装上即用，管家在 `lib/catalog.js` 的 `LEGACY_ADAPTERS` 里保留一个很小的过渡适配器：只对已安装的 `dsh-ppt`，读它的 `buildPptTools({})` 取声明名。它是兼容层，不是通用发现机制；运行时动态发现对任何插件通用，不依赖包名或前缀。别的插件请走上面的协议，不需要等管家加特例，等 dsh-ppt 声明协议后这个适配器也可删除。
+
 ## 环境要求
 
 - Node.js ≥ 20
@@ -147,6 +196,7 @@ DSH 留给外面的开关只有一层：**工具**（tool）能不能被某个�
 
 `0.2.2-rc.5` 是最早实测的宿主。**已适配到 0.3.0-rc.3**（0.16.2）：新版移除了
 `tools.view()`，工具清单改为 `tools.getAll(scope)`；插件同时认新旧两套接口，旧宿主不用升级。
+0.17.0 起目录还会并入活动会话层与休眠声明；旧宿主没有活动会话自省时退回全局清单，不影响原有规则。
 （`0.2.3` 一度写进过 `engines.dsh`，那等于谁都装不上，0.12.1 已改回。）
 
 ## 装上
@@ -316,7 +366,8 @@ dsh plugin --profile <profile> add link:/path/to/dsh-tool-steward
 
 最后两行是同一件事的两半：**「现在没有这些名字」**是裸名字对不上（拼错，或者插件没装），
 **「还没加载、出现就补上」**是带通配符的一族此刻还没注册进来——不是写错。后者会在建会话后
-2 秒和 8 秒各复查一次，真的出现了就补进限制里（只补不撤，照样过 `maxHideRatio` 护栏），
+2 秒和 8 秒各复查一次；DSH 0.3.x 上还监听宿主的 `tools/change`，所以就算会话开了很久才加载技能、
+才把工具挂进来，也会重新判一次并补进限制（只补不撤，照样过 `maxHideRatio` 护栏），
 补上时页面多记一条「晚到补上」。
 
 ## 填工作区不用手打
@@ -338,14 +389,17 @@ dsh plugin --profile <profile> add link:/path/to/dsh-tool-steward
 [tool-steward] rule names nothing on this machine: ["qq_sed"] cwd= /home/me/misc
 [tool-steward] not registered yet: ["reminder_*"] cwd= /home/me/bot — will recheck
 [tool-steward] late register: ["reminder_create","reminder_list"] → applied in /home/me/bot (2000ms)
+[tool-steward] late register: ["late_tool_a","late_tool_b"] → applied in /home/me/other (tools/change)
 ```
 
 真的藏了东西的判决**一直记**；`verbose: false` 只是不再记「这个会话什么都没藏」那种行。
 判断「规则到底生没生效」看这个文件，比看界面准。
 
 `rule names nothing on this machine` 和 `not registered yet` 是两件事：前者是裸名字对不上
-（拼错、插件没装），后者是通配符那一族还没注册进来——后面会跟两次复查，真出现了就补一行
-`late register`。
+（拼错、插件没装），后者是通配符那一族还没注册进来——后面会跟两次复查；DSH 0.3.x 上
+任何晚到的 `tools/change` 也会触发复查，真出现了就补一行 `late register`。启动行里的
+`dormant=N` 表示从已安装插件的休眠声明里读到了多少个尚未激活的名字，它们不会虚增
+`tool_steward` 报的「现在可见」数量。
 
 ## 名字上的一点混乱（说明）
 
@@ -390,7 +444,10 @@ Host/Origin 围栏和浏览器登录态都不看——宿主自己的 API 是在
 ## 已知限制
 
 - **只影响可见性**：它决定「这个会话能不能看见这个插件」，不隐藏插件的设置页、不改别人的配置，
-  也不阻止插件在后台继续跑。
+  也不阻止插件在后台继续跑。对启动时注册的普通工具用 `restrict` 从工具表移除；对会话激活后才
+  注册进会话自有层、`restrict` 按宿主规则管不到的工具，管家退回 `tools.guard()` 在执行前拒绝
+  （`TOOL_STEWARD_DENIED`）。这一类**调用被拦死，但声明可能仍留在该会话的模型工具表里直到会话结束**，
+  不能像普通工具那样从 schema 彻底消失。
 - 规则按**会话创建那一刻**的工作目录判定（会话归属哪个工作区），会话中途切目录不会重新判。
   这是有意的：会话头里的 `cwd` 是它读写的东西的归属，而「当前目录」只是相对路径基准、随时能改——
   要是按实时目录重判，一个 agent 只要 `cd` 到「不藏东西」的目录就能给自己加回工具，
@@ -401,17 +458,22 @@ Host/Origin 围栏和浏览器登录态都不看——宿主自己的 API 是在
 - 对手动改 `~/.dsh/steward.json` 没有防护——那份文件就是主人自己的。测试里也确实见过
   agent 绕开设置页直接改它：现在有了 `rule-add`（只能加），那条歪路至少不再必要；
   但**真要拦住有文件权限的东西，靠的是文件权限本身**，不是这个插件。
-- 规则只在**建会话那一刻**判一次，晚一格注册进来的工具靠 2 秒 / 8 秒两次复查补上；
-  比 8 秒还晚的插件工具，这一趟就漏了（下一个会话会正常拦）。
+- 规则只在**建会话那一刻**判一次；晚到的工具靠 2 秒 / 8 秒复查与 DSH 0.3.x 的 `tools/change`
+  补上。旧宿主若不发变更事件，比 8 秒还晚且此前完全未注册的工具仍可能漏判（下一个会话正常拦）。
+- **休眠目录需要插件配合声明才会出现在设置页。** 没有声明的休眠插件在第一次激活前，管家也无从
+  知道它有哪些工具；激活一次后自动进入通用动态发现。目录只用于识别/分组，不代表给任何会话
+  解锁了工具；实际能不能调用仍取决于技能是否激活及宿主自己的机制。
 
 ## 开发
 
 ```
-lib/index.js        host 侧：拦 agent/created、算规则、调 restrict、注册 tool_steward
+lib/index.js        host 侧：拦 agent/created、发现全局与会话级动态工具、算规则、调 restrict/guard、注册 tool_steward
+lib/catalog.js      休眠目录协议 dsh.toolSteward v1：扫已安装插件的只读声明 + dsh-ppt 过渡适配器
 lib/store.js        规则与分组的存取（~/.dsh/steward.json）+ 归一化
 lib/capabilities.js 能力面板的探活（port / http / path）
 lib/api.js          /api/steward/state、save、workspaces、tools
 lib/client.js       设置页（手写 __ModuleLoader__ bundle，不需要构建工具）
+tests/              零依赖 node:test；含 DSH 0.2/0.3 假宿主、动态工具、跨插件目录协议回归
 ```
 
 本地改完：宿主侧用插件管理关一次再开（或重启 DSH）就会重新加载；设置页那半边刷新页面即可。

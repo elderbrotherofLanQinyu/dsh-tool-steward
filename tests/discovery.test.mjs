@@ -182,6 +182,25 @@ test('集成：长期存活的会话后来才激活 PPT，2s/8s 复查早过去�
   assert.equal(h.guards[0]({ name: 'ppt_create', agent: {} }), undefined, '未登记的陌生会话不归管家管')
 })
 
+test('运行时动态发现不认前缀：另一款插件会话激活后才挂出的 batch_* 同样补藏并拦截', async () => {
+  writeState({
+    enforce: true, maxHideRatio: 0.9,
+    selfService: { enabled: true, scope: 'all', groups: [] },
+    groups: [{ id: 'batch', label: '批处理', patterns: ['batch_*'] }],
+    rules: [{ workspace: 'D:/work/deck', groups: ['batch'], hide: [] }],
+  })
+  const h = makeHost()
+  apply(h.ctx, {})
+  h.emit('agent/created', { agent: h.agent })
+  h.agent.activate(['batch_preview', 'batch_commit'])
+  h.emit('tools/change')
+  await tick()
+  assert.deepEqual(h.restrictCalls.map((call) => call.deny), [['batch_preview', 'batch_commit']])
+  assert.equal(h.guards[0]({ name: 'batch_preview', agent: h.agent }).info.code, 'TOOL_STEWARD_DENIED')
+  assert.equal(h.guards[0]({ name: 'read', agent: h.agent }), undefined)
+  assert.equal((await h.api('/state')).data.groupHits.batch, 2)
+})
+
 test('集成：不需要藏 PPT 的工作区，不 restrict 也不拦调用', async () => {
   writeState({
     enforce: true, maxHideRatio: 0.9,
