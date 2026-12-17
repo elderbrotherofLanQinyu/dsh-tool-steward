@@ -111,9 +111,12 @@ DSH 留给外面的开关只有一层：**工具**（tool）能不能被某个�
 
 1. 监听 `agent/created`（载荷 `{ agent, source, signal }`）。
 2. 从会话头里读 `cwd`，按顺序匹配规则表，**第一条命中的生效**。
-3. 拿 `agent.ctx.tools.view(agent.ctx).restrictableNames`（一个 Set，当前这个会话真正能藏的名字），
-   把规则里的名字/通配符展开，和它取交集。
+3. 拿当前这个会话真正能藏的名字，把规则里的名字/通配符展开、取交集。两代宿主读法不同：
+   - 旧版（≤0.2.x）：`agent.ctx.tools.view(agent.ctx).restrictableNames`（一个 Set）；
+   - 新版（0.3.0 起）：没有 `view` 了，改用 `agent.ctx.tools.getAll(agent)`，返回 `ToolDefinition[]`，取 `.name`。
+     它只列**当前可见**的工具，所以插件另记一份建会话时的全集，供二级 `show` 和分组范围使用。
 4. 调 `agent.ctx.tools.restrict({ deny })`——作用在这个 agent 自己的上下文上，会话被回收时自动失效。
+   新版 deny 允许点名还没出现的工具，但不许写保留入口 `run_code`；管家会在传入前滤掉它。
    返回的 disposer 也被这个插件自己留了一份，插件卸载时同样能撤干净。
 
 ### 三、为什么是「从 schema 里删」，不是「调用时拒绝」
@@ -139,11 +142,12 @@ DSH 留给外面的开关只有一层：**工具**（tool）能不能被某个�
 
 - Node.js ≥ 20
 - DSH ≥ `0.2.2-rc.5`（写在 `package.json` 的 `engines.dsh` 里；低于它的宿主会挡住安装，
-  别绕过——这个插件用的 `agent.ctx.tools.restrict` / `ctx.tools.view`、`connection.admit`
+  别绕过——这个插件用的 `agent.ctx.tools.restrict`、工具清单接口、`connection.admit`
   和客户端 bundle 都依赖那一版之后的接口）
 
-`0.2.2-rc.5` 是写这一版时**能装到的最新宿主**，也是实测版本——门槛就定在它，不往更高的、还没发
-布的版本上写（`0.2.3` 一度写进过 `engines.dsh`，那等于谁都装不上，0.12.1 已改回）。
+`0.2.2-rc.5` 是最早实测的宿主。**已适配到 0.3.0-rc.3**（0.16.2）：新版移除了
+`tools.view()`，工具清单改为 `tools.getAll(scope)`；插件同时认新旧两套接口，旧宿主不用升级。
+（`0.2.3` 一度写进过 `engines.dsh`，那等于谁都装不上，0.12.1 已改回。）
 
 ## 装上
 
@@ -365,10 +369,16 @@ Host/Origin 围栏和浏览器登录态都不看——宿主自己的 API 是在
 | 宿主 | 用哪个接口 | 判据 |
 |---|---|---|
 | 0.2.3 之前 | `connection.requestRejection(request)` | 返回状态码 = 拒，`undefined` = 放行 |
-| 0.2.3 起 | `connection.admit({method, headers, socket, url})` | `{rejection}` = 拒，`{peer}` = 放行 |
+| 0.2.3 起（含 0.3.x） | `connection.admit({method, headers, socket, url})` | `{rejection}` = 拒，`{peer}` = 放行（只认 owner） |
 
 校验自己抛异常时**返回 403**（fail closed），不当作放行——否则宿主的一个 bug 就变成了裸奔。
-没有 `connection` 服务的宿主退回旧行为（直接放行），这一条是为了在精简组合里还能用。
+没有 `connection` 服务的旧宿主退回旧行为（直接放行），这一条是为了在精简组合里还能用。
+
+> **0.3.x 的坑（0.16.2 修复）：** `connection.admit()` 内部要读 `connection.authentication`，
+> cordis 按调用方所在 fiber 解析服务；插件自己的 ctx 没声明这个依赖，一读就抛
+> `cannot get property "connection.authentication" without inject`，再被 fail-closed 兜成 403。
+> 现在先用 `ctx.inject(['connection', 'connection.authentication'], child => …)` 开一个声明过依赖的
+> 子作用域，每个请求都从它取 `connection` 再调 `admit`。
 
 > 表里的「0.2.3」是宿主接口的分代说法。写这一版时 `0.2.3` **还没发布**，所以现在实际能遇到的
 > 宿主都走 `admit` 那一支；`requestRejection` 一支是按接口契约实现的，**没有在旧宿主上实测过**。

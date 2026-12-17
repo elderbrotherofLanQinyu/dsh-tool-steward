@@ -2,6 +2,29 @@
 
 本文件从**第一个公开版本**开始记。此前的开发是在一台机器上做的，没有对外发过版本，也不逐条留档。
 
+## 0.16.2 — 2026-12-17
+
+**适配 DSH 0.3.0-rc.3：只是升了宿主版本，管家就静悄悄失效了。两处断点都是接口换了一代。**
+
+- **规则不生效：`tools.view()` 被移除。** 0.3.x 的 dsh-tools 不再提供 `view(scope).restrictableNames`，
+  改为 `tools.getAll(scope)` 返回 `ToolDefinition[]`。旧代码取不到清单，每个会话只记一行
+  `host has no tools.view/restrict`，然后什么都不藏；会话里调 `tool_steward` 直接报
+  `scoped.view is not a function`。现在新增 `toolNamesFor()`：旧宿主继续走 `view`，新宿主走
+  `getAll(agent)` 取 `.name`；两代接口都保留，旧宿主不用跟着升。新版 `getAll` 只列**当前可见**的工具，
+  所以建会话时另存一份全集 `knownNames`——二级 `show` 被自己收起来的工具、以及「只放开某几组」时
+  的范围判断都要靠它，不然 hide 之后就再也放不回来。
+- **新版 `restrict({ deny })` 点名保留入口 `run_code` 会抛错。** 规则或二级 `hide` 里带了它时，
+  传入前先滤掉；二级工具也会在回执里说「DSH 保留入口，藏不了」。
+- **设置页接口全部 403：`connection.admit` 的调用 fiber 不对。** 新版 `admit()` 要读自己的
+  `connection.authentication` 子服务，而 cordis 按调用方 fiber 解析；插件 ctx 没声明依赖，
+  一读就抛 inject 错，被 fail-closed 兜成 403，`/api/steward/state`、`/tools`、`/capabilities`
+  一起被拒。现在用 `ctx.inject(['connection', 'connection.authentication'], …)` 开子作用域，
+  每次请求从它取 `connection` 再调 `admit`（和 dshmarket #1299 同一修法）；另外只放行 owner
+  principal。旧版 `requestRejection` 路径不动。
+- **测试：70 → 80 条。** 新增 5 条新版宿主的生命周期用例（模拟只有 `getAll(scope)`、restrict 后
+  可见名会消失、dispose 会恢复的宿主）和 5 条准入用例（复现根 ctx 上 admit 抛错 → 403，
+  子作用域调用 → 200；含拒绝状态码、非 owner、旧 requestRejection 路径）。
+
 ## 0.16.1 — 2026-12-02
 
 **保存按钮收拾一下：整页只留两个。**
